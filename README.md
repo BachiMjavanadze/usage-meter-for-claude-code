@@ -2,7 +2,7 @@
 
 Shows your Claude Code usage limits in the `VS Code` status bar, so you don't have to type `/usage` in the Claude Code panel.
 
-![Image](https://github.com/BachiMjavanadze/usage-meter-for-claude-code/refs/heads/main/media/usage-tooltip.webp)
+![Image](https://raw.githubusercontent.com/BachiMjavanadze/usage-meter-for-claude-code/refs/heads/main/media/usage-tooltip.webp)
 
 > Not affiliated with Anthropic.
 
