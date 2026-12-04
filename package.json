@@ -1,0 +1,81 @@
+{
+  "name": "usage-meter-for-claude-code",
+  "displayName": "Usage Meter for Claude Code",
+  "description": "Shows your Claude Code usage limits (5-hour session and weekly) in the status bar. Not affiliated with Anthropic.",
+  "version": "0.0.1",
+  "publisher": "BachiMjavanadze",
+  "icon": "icon.webp",
+  "repository": {
+    "type": "github",
+    "url": "https://github.com/BachiMjavanadze/usage-meter-for-claude-code"
+  },
+  "engines": {
+    "vscode": "^1.146.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "extensionDependencies": [
+    "anthropic.claude-code"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "icons": {
+      "usage-meter-asterisk": {
+        "description": "Usage Meter for Claude Code status bar icon",
+        "default": {
+          "fontPath": "./icons/usage-meter.woff2",
+          "fontCharacter": "\\E001"
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "usage-meter-for-claude-code.refresh",
+        "title": "Usage Meter for Claude Code: Refresh"
+      }
+    ],
+    "configuration": {
+      "title": "Usage Meter for Claude Code",
+      "properties": {
+        "usageMeterForClaudeCode.refreshMinutes": {
+          "type": "number",
+          "default": 1,
+          "minimum": 0,
+          "description": "How often the usage is read, in minutes. The status bar and the popup change only when the numbers change. Set to 0 to read only when you click Refresh in the popup."
+        },
+        "usageMeterForClaudeCode.showPercentage": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the usage percentage of the current 5-hour session next to the icon in the status bar. When off, the status bar shows only the icon."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "esbuild extension.js --bundle --platform=node --format=cjs --external:vscode --outfile=dist/extension.js --define:import.meta.url=importMetaUrl \"--banner:js=const importMetaUrl = require('url').pathToFileURL(__filename).href;\"",
+    "vscode:prepublish": "npm run build",
+    "lint": "eslint .",
+    "pretest": "npm run lint",
+    "test": "vscode-test"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.336"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.146.0",
+    "@types/mocha": "^10.0.10",
+    "@types/node": "24.x",
+    "esbuild": "0.28.2",
+    "eslint": "^10.5.0",
+    "@vscode/test-cli": "^0.0.15",
+    "@vscode/test-electron": "^3.0.0"
+  },
+  "overrides": {
+    "diff": "^8.0.4",
+    "serialize-javascript": "^7.0.6"
+  }
+}
