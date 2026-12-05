@@ -4,7 +4,7 @@
   "description": "Shows your Claude Code usage limits (5-hour session and weekly) in the status bar. Not affiliated with Anthropic.",
   "version": "1.0.0",
   "publisher": "BachiMjavanadze",
-  "icon": "icon.png",
+  "icon": "icon2.png",
   "repository": {
     "type": "github",
     "url": "https://github.com/BachiMjavanadze/usage-meter-for-claude-code"
