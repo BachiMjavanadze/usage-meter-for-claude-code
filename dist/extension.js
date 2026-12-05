@@ -39867,8 +39867,10 @@ XA==
 var vscode = require("vscode");
 var path = require("path");
 var fs2 = require("fs");
+var os2 = require("os");
 var CONFIG_SECTION = "usageMeterForClaudeCode";
 var READ_TIMEOUT_MS = 3e4;
+var REFRESH_INTERVAL_MS = 60 * 1e3;
 var statusItem;
 var refreshTimer;
 var readInFlight;
@@ -39884,34 +39886,163 @@ function findClaudeBinary() {
   }
   return binaryPath;
 }
-async function readUsage() {
-  const { query } = await Promise.resolve().then(() => (init_sdk(), sdk_exports));
+function loadSdk() {
+  return Promise.resolve().then(() => (init_sdk(), sdk_exports));
+}
+async function withClaude(extraOptions, read) {
+  const { query } = await loadSdk();
   const abort = new AbortController();
   async function* noPrompt() {
     await new Promise((resolve2) => abort.signal.addEventListener("abort", resolve2));
   }
   const q2 = query({
     prompt: noPrompt(),
-    options: { abortController: abort, pathToClaudeCodeExecutable: findClaudeBinary() }
+    options: {
+      abortController: abort,
+      pathToClaudeCodeExecutable: findClaudeBinary(),
+      // Nothing is written to ~/.claude/projects, so these reads never show up as chats
+      persistSession: false,
+      ...extraOptions
+    }
   });
   let timeoutId;
   const timeout = new Promise((_, reject) => {
     timeoutId = setTimeout(() => reject(new Error("Timed out after 30 seconds")), READ_TIMEOUT_MS);
   });
   try {
-    const usage = await Promise.race([
-      q2.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
-      timeout
-    ]);
-    return usage?.rate_limits ?? null;
+    return await Promise.race([read(q2), timeout]);
   } finally {
     clearTimeout(timeoutId);
     abort.abort();
   }
 }
-function readUsageOnce() {
+async function readLimits() {
+  const usage = await withClaude(
+    {},
+    (q2) => q2.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true })
+  );
+  return usage?.rate_limits ?? null;
+}
+function samePath(a, b) {
+  const normalize = (p) => {
+    const resolved = path.resolve(p);
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  };
+  return normalize(a) === normalize(b);
+}
+function isRunning(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+function sessionsFolder() {
+  const configDir = process.env.CLAUDE_CONFIG_DIR || path.join(os2.homedir(), ".claude");
+  return path.join(configDir, "sessions");
+}
+var lastMessageAt = /* @__PURE__ */ new Map();
+function readOpenChats(folder) {
+  const open2 = /* @__PURE__ */ new Map();
+  const sessionsDir = sessionsFolder();
+  let names;
+  try {
+    names = fs2.readdirSync(sessionsDir).filter((name) => /^\d+\.json$/.test(name));
+  } catch {
+    return open2;
+  }
+  for (const name of names) {
+    try {
+      const chat = JSON.parse(fs2.readFileSync(path.join(sessionsDir, name), "utf8"));
+      if (chat.kind !== "interactive" || String(chat.entrypoint).startsWith("sdk") || !chat.sessionId || !chat.cwd || !samePath(chat.cwd, folder) || !isRunning(chat.pid)) {
+        continue;
+      }
+      if (chat.status === "busy" && chat.statusUpdatedAt > (lastMessageAt.get(chat.sessionId) ?? 0)) {
+        lastMessageAt.set(chat.sessionId, chat.statusUpdatedAt);
+      }
+      const lastActive = Math.max(lastMessageAt.get(chat.sessionId) ?? 0, chat.startedAt || 0);
+      open2.set(chat.sessionId, Math.max(open2.get(chat.sessionId) ?? 0, lastActive));
+    } catch {
+    }
+  }
+  return open2;
+}
+var storageDir;
+function readClaudeState() {
+  if (!storageDir) {
+    return void 0;
+  }
+  let db2;
+  try {
+    const { DatabaseSync } = require("node:sqlite");
+    db2 = new DatabaseSync(path.join(storageDir, "state.vscdb"), { readOnly: true });
+    const row = db2.prepare("SELECT value FROM ItemTable WHERE lower(key) = 'anthropic.claude-code'").get();
+    return row ? JSON.parse(row.value) : void 0;
+  } catch {
+    return void 0;
+  } finally {
+    db2?.close();
+  }
+}
+var lastChatTab;
+var activeChatTabLabel;
+var lastSidebarChat;
+function isChatTab(tab) {
+  return tab?.input instanceof vscode.TabInputWebview && tab.input.viewType.includes("claudeVSCodePanel");
+}
+function noteActiveTab(at2 = Date.now()) {
+  const tab = vscode.window.tabGroups.activeTabGroup?.activeTab;
+  const label = isChatTab(tab) ? tab.label : void 0;
+  const changed = label !== activeChatTabLabel;
+  activeChatTabLabel = label;
+  if (label && changed) {
+    lastChatTab = { label, at: at2 };
+  }
+  return changed;
+}
+function noteSidebarChat(sessionId) {
+  if (sessionId && sessionId !== lastSidebarChat?.sessionId) {
+    lastSidebarChat = { sessionId, at: lastSidebarChat ? Date.now() : 0 };
+  }
+}
+function findChatOnScreen(folder) {
+  const open2 = readOpenChats(folder);
+  if (open2.size === 0) {
+    return void 0;
+  }
+  const state = readClaudeState();
+  noteSidebarChat(state?.sidebarChatSession);
+  const latest = (sessionIds) => sessionIds.reduce((a, b) => !a || open2.get(b) > open2.get(a) ? b : a, void 0);
+  const candidates = [];
+  if (lastChatTab && Array.isArray(state?.panelTabSessions)) {
+    const matches = state.panelTabSessions.filter((tab) => tab?.title === lastChatTab.label && open2.has(tab.sessionId)).map((tab) => tab.sessionId);
+    const sessionId = latest(matches);
+    if (sessionId) {
+      candidates.push({ sessionId, at: Math.max(lastChatTab.at, open2.get(sessionId)) });
+    }
+  }
+  const sidebar = state?.sidebarChatSession;
+  if (sidebar && open2.has(sidebar)) {
+    candidates.push({ sessionId: sidebar, at: Math.max(lastSidebarChat?.at ?? 0, open2.get(sidebar)) });
+  }
+  if (candidates.length > 0) {
+    return candidates.reduce((a, b) => b.at > a.at ? b : a).sessionId;
+  }
+  return latest([...open2.keys()]);
+}
+async function readContext(folder, sessionId) {
+  const { getSessionInfo } = await loadSdk();
+  const info = await getSessionInfo(sessionId, { dir: folder }).catch(() => void 0);
+  if (!info) {
+    return { sessionId, empty: true };
+  }
+  const usage = await withClaude({ resume: sessionId, cwd: folder }, (q2) => q2.getContextUsage({ detail: "summary" }));
+  return { sessionId, usage, title: info.customTitle || info.summary };
+}
+function readLimitsOnce() {
   if (!readInFlight) {
-    readInFlight = readUsage().finally(() => {
+    readInFlight = readLimits().finally(() => {
       readInFlight = void 0;
     });
   }
@@ -39920,6 +40051,9 @@ function readUsageOnce() {
 var REFRESH_COMMAND = "usage-meter-for-claude-code.refresh";
 var BAR_WIDTH = 20;
 var lastLimits;
+var lastLimitsError;
+var lastContext;
+var contextError;
 var renderedText;
 var renderedTooltip;
 function percent(window) {
@@ -39963,6 +40097,48 @@ No data`;
     `\`${bar(window.utilization)}\``
   ].join("\n\n");
 }
+function formatTokens(tokens) {
+  const short = (value, unit) => `${Number(value.toFixed(1))}${unit}`;
+  if (tokens >= 1e6) {
+    return short(tokens / 1e6, "M");
+  }
+  if (tokens >= 1e3) {
+    return short(tokens / 1e3, "k");
+  }
+  return String(Math.round(tokens));
+}
+function appendContextSection(md2) {
+  md2.appendMarkdown("**Context window**");
+  if (lastContext?.title) {
+    md2.appendMarkdown("\n\n");
+    md2.appendText(lastContext.title);
+  }
+  md2.appendMarkdown("\n\n");
+  if (lastContext === void 0 && !contextError) {
+    md2.appendMarkdown("Loading\u2026");
+    return;
+  }
+  if (lastContext === null) {
+    md2.appendMarkdown("No chat open in this folder");
+    return;
+  }
+  if (lastContext?.empty) {
+    md2.appendMarkdown("No messages in this chat yet");
+    return;
+  }
+  const usage = lastContext?.usage;
+  const max = usage?.rawMaxTokens ?? usage?.maxTokens;
+  if (!usage || !Number.isFinite(usage.percentage) || !Number.isFinite(max)) {
+    md2.appendMarkdown("No data");
+    return;
+  }
+  md2.appendMarkdown(
+    [
+      `**${Math.round(usage.percentage)}%** (${formatTokens(usage.totalTokens)}/${formatTokens(max)})`,
+      `\`${bar(usage.percentage)}\``
+    ].join("\n\n")
+  );
+}
 function buildTooltip(errorMessage) {
   const md2 = new vscode.MarkdownString(void 0, true);
   md2.isTrusted = true;
@@ -39985,6 +40161,8 @@ function buildTooltip(errorMessage) {
   } else if (!errorMessage) {
     md2.appendMarkdown("Loading\u2026");
   }
+  md2.appendMarkdown("\n\n---\n\n");
+  appendContextSection(md2);
   return md2;
 }
 function render(text, tooltip) {
@@ -40006,24 +40184,72 @@ function statusText(icon = "$(usage-meter-asterisk)", value) {
   }
   return `${icon} ${value ?? (lastLimits !== void 0 ? percent(lastLimits?.five_hour) : "?")}`;
 }
+function workspaceFolder() {
+  return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+}
+var contextReadCount = 0;
+var targetChatId;
+async function refreshContext() {
+  const count = ++contextReadCount;
+  const folder = workspaceFolder();
+  const sessionId = folder ? findChatOnScreen(folder) : void 0;
+  targetChatId = sessionId;
+  if (sessionId && sessionId !== lastContext?.sessionId) {
+    lastContext = void 0;
+    contextError = void 0;
+    render(statusText(), buildTooltip(lastLimitsError));
+  }
+  try {
+    const value = sessionId ? await readContext(folder, sessionId) : null;
+    if (count === contextReadCount) {
+      lastContext = value;
+      contextError = void 0;
+    }
+  } catch (error) {
+    if (count === contextReadCount) {
+      contextError = error;
+    }
+  }
+  if (count === contextReadCount) {
+    render(statusText(), buildTooltip(lastLimitsError));
+  }
+}
+async function refreshLimits() {
+  try {
+    lastLimits = await readLimitsOnce();
+    lastLimitsError = void 0;
+  } catch (error) {
+    lastLimitsError = error?.message ?? String(error);
+  }
+  render(statusText(), buildTooltip(lastLimitsError));
+}
 async function refreshStatusBar(showSpinner) {
   if (showSpinner) {
     render(statusText("$(sync~spin)", lastLimits !== void 0 ? void 0 : "\u2026"));
   }
-  try {
-    lastLimits = await readUsageOnce();
-    render(statusText(), buildTooltip());
-  } catch (error) {
-    render(statusText(), buildTooltip(error.message));
-    throw error;
-  }
+  await Promise.all([refreshLimits(), refreshContext()]);
 }
-function startTimer() {
-  clearInterval(refreshTimer);
-  const minutes = vscode.workspace.getConfiguration(CONFIG_SECTION).get("refreshMinutes", 1);
-  if (minutes > 0) {
-    refreshTimer = setInterval(() => refreshStatusBar(false).catch(() => {
-    }), minutes * 60 * 1e3);
+var switchTimer;
+function onPossibleChatSwitch() {
+  clearTimeout(switchTimer);
+  switchTimer = setTimeout(() => {
+    const folder = workspaceFolder();
+    const sessionId = folder ? findChatOnScreen(folder) : void 0;
+    if (sessionId !== targetChatId) {
+      refreshContext().catch(() => {
+      });
+    }
+  }, 300);
+}
+function watchFolder(folder, onChange) {
+  try {
+    const watcher = fs2.watch(folder, (_event, fileName) => onChange(fileName));
+    watcher.on("error", () => {
+    });
+    return { dispose: () => watcher.close() };
+  } catch {
+    return { dispose: () => {
+    } };
   }
 }
 function activate(context) {
@@ -40031,25 +40257,49 @@ function activate(context) {
   statusItem.name = "Usage Meter for Claude Code";
   render(statusText(void 0, "\u2026"), buildTooltip());
   statusItem.show();
+  storageDir = context.storageUri ? path.dirname(context.storageUri.fsPath) : void 0;
+  noteActiveTab(0);
+  if (!lastChatTab) {
+    const shownChatTab = vscode.window.tabGroups.all.map((group) => group.activeTab).find(isChatTab);
+    if (shownChatTab) {
+      lastChatTab = { label: shownChatTab.label, at: 0 };
+    }
+  }
+  context.subscriptions.push(
+    // A click on a tab, in another tab group, or a tab opened, closed or renamed
+    vscode.window.tabGroups.onDidChangeTabs(() => noteActiveTab() && onPossibleChatSwitch()),
+    vscode.window.tabGroups.onDidChangeTabGroups(() => noteActiveTab() && onPossibleChatSwitch()),
+    ...storageDir ? [watchFolder(storageDir, (fileName) => (!fileName || fileName.startsWith("state.vscdb")) && onPossibleChatSwitch())] : [],
+    // A chat opened, closed, or written in. The files are read at once, not after the 300 ms wait,
+    // so a short "busy" (a message with a quick answer) is still seen.
+    watchFolder(sessionsFolder(), () => {
+      const folder = workspaceFolder();
+      if (folder) {
+        readOpenChats(folder);
+      }
+      onPossibleChatSwitch();
+    }),
+    { dispose: () => clearTimeout(switchTimer) }
+  );
   context.subscriptions.push(
     statusItem,
-    vscode.commands.registerCommand(
-      REFRESH_COMMAND,
-      () => refreshStatusBar(true).catch((error) => vscode.window.showErrorMessage(`Could not read Claude usage: ${error.message}`))
-    ),
-    vscode.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration(`${CONFIG_SECTION}.refreshMinutes`)) {
-        startTimer();
+    vscode.commands.registerCommand(REFRESH_COMMAND, async () => {
+      await refreshStatusBar(true);
+      if (lastLimitsError) {
+        vscode.window.showErrorMessage(`Could not read Claude usage: ${lastLimitsError}`);
       }
+    }),
+    vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration(`${CONFIG_SECTION}.showPercentage`)) {
         render(lastLimits !== void 0 ? statusText() : statusText(void 0, "\u2026"));
       }
     }),
     { dispose: () => clearInterval(refreshTimer) }
   );
-  refreshStatusBar(false).catch(() => {
+  refreshStatusBar().catch(() => {
   });
-  startTimer();
+  refreshTimer = setInterval(() => refreshStatusBar().catch(() => {
+  }), REFRESH_INTERVAL_MS);
 }
 function deactivate() {
   clearInterval(refreshTimer);

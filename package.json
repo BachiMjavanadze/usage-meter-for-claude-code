@@ -1,8 +1,8 @@
 {
   "name": "usage-meter-for-claude-code",
-  "displayName": "Usage Meter for Claude_Code",
+  "displayName": "Usage Indicator for Claude Code",
   "description": "Shows your Claude Code usage limits (5-hour session and weekly) in the status bar. Not affiliated with Anthropic.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publisher": "BachiMjavanadze",
   "icon": "icon2.png",
   "repository": {
@@ -41,12 +41,6 @@
     "configuration": {
       "title": "Usage Meter for Claude Code",
       "properties": {
-        "usageMeterForClaudeCode.refreshMinutes": {
-          "type": "number",
-          "default": 1,
-          "minimum": 0,
-          "description": "How often the usage is read, in minutes. The status bar and the popup change only when the numbers change. Set to 0 to read only when you click Refresh in the popup."
-        },
         "usageMeterForClaudeCode.showPercentage": {
           "type": "boolean",
           "default": true,
